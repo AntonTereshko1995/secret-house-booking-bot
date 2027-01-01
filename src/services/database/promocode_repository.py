@@ -23,6 +23,9 @@ PERSONAL_PROMO_MESSAGE = (
     "Этот промокод именной: он действует только для контакта, "
     "с которого оставлен отзыв"
 )
+ASSIGNED_PROMO_MESSAGE = (
+    "Этот промокод именной: он действует только для контакта, которому выдан"
+)
 PROMO_USED_MESSAGE = "Промокод уже использован или больше не действует"
 PROMO_CHECK_FAILED_MESSAGE = "Не удалось проверить промокод"
 
@@ -125,14 +128,25 @@ class PromocodeRepository(BaseRepository):
             return None
 
     @staticmethod
-    def _belongs_to(session, promo: PromocodeBase, contact: Optional[str]) -> bool:
-        """A public code suits everyone, a personal one only its owner's contact."""
-        if promo.user_id is None:
-            return True
-        owner = session.scalar(select(UserBase).where(UserBase.id == promo.user_id))
-        return owner is not None and normalize_contact(
-            owner.contact
-        ) == normalize_contact(contact)
+    def _personal_refusal(
+        session, promo: PromocodeBase, contact: Optional[str]
+    ) -> Optional[str]:
+        """Return why the contact may not use the code, or None when it may.
+
+        A public code suits everyone. A personal one suits only the guest who left
+        the review (user_id) or the contact the admin assigned (assigned_contact).
+        """
+        guest = normalize_contact(contact)
+        if promo.user_id is not None:
+            owner = session.scalar(select(UserBase).where(UserBase.id == promo.user_id))
+            if owner is None or normalize_contact(owner.contact) != guest:
+                return PERSONAL_PROMO_MESSAGE
+        if (
+            promo.assigned_contact is not None
+            and normalize_contact(promo.assigned_contact) != guest
+        ):
+            return ASSIGNED_PROMO_MESSAGE
+        return None
 
     def get_promocode_rejection(
         self, promocode_id: int, contact: str
@@ -148,9 +162,7 @@ class PromocodeRepository(BaseRepository):
                 promo = session.get(PromocodeBase, promocode_id)
                 if promo is None or not promo.is_active:
                     return PROMO_USED_MESSAGE
-                if not self._belongs_to(session, promo, contact):
-                    return PERSONAL_PROMO_MESSAGE
-                return None
+                return self._personal_refusal(session, promo, contact)
         except Exception as e:
             LoggerService.error(__name__, "get_promocode_rejection", e)
             return PROMO_CHECK_FAILED_MESSAGE
@@ -179,10 +191,12 @@ class PromocodeRepository(BaseRepository):
                 if not promo:
                     return (False, "❌ Промокод не найден", None)
 
-                # Personal (reward) promocodes are tied to the user who left the
-                # review. If the booking contact differs from that user, reject.
-                if contact is not None and not self._belongs_to(session, promo, contact):
-                    return (False, PERSONAL_PROMO_MESSAGE, None)
+                # Without a contact the owner is checked later, by
+                # get_promocode_rejection.
+                if contact is not None:
+                    refusal = self._personal_refusal(session, promo, contact)
+                    if refusal:
+                        return (False, refusal, None)
 
                 today = minsk_today()
 
