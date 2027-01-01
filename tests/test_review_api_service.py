@@ -5,7 +5,8 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from src.services.review_api_service import ReviewApiService
+import pytest
+from src.services.review_api_service import ReviewApiService, ReviewRejectedError
 
 PAYLOAD = {
     "bookingPublicId": "00000000-0000-0000-0000-000000000001",
@@ -50,3 +51,12 @@ def test_submit_review_returns_none_on_error():
         result = service.submit_review(PAYLOAD)
 
     assert result is None
+
+
+def test_submit_review_raises_when_review_already_exists():
+    response = MagicMock(status_code=409)
+    response.json.return_value = {"detail": "Отзыв уже оставлен"}
+
+    with patch("requests.post", return_value=response):
+        with pytest.raises(ReviewRejectedError, match="Отзыв уже оставлен"):
+            ReviewApiService().submit_review(PAYLOAD)

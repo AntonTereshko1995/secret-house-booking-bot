@@ -31,7 +31,7 @@ from src.services.database_service import DatabaseService
 from src.services.logger_service import LoggerService
 from src.services.navigation_service import NavigationService
 from src.services.redis import RedisSessionService
-from src.services.review_api_service import ReviewApiService
+from src.services.review_api_service import ReviewApiService, ReviewRejectedError
 from src.services.review_window import review_eligibility
 
 redis_service = RedisSessionService()
@@ -39,12 +39,19 @@ navigation_service = NavigationService()
 review_api_service = ReviewApiService()
 database_service = DatabaseService()
 
+RETRY_CALLBACK = "FEEDBACK_RETRY"
+RETRY_MARKUP = InlineKeyboardMarkup(
+    [[InlineKeyboardButton("Отправить ещё раз 🔄", callback_data=RETRY_CALLBACK)]]
+)
+
 
 def get_handler():
     """Return ConversationHandler for feedback"""
     handler = ConversationHandler(
         entry_points=[
-            CallbackQueryHandler(start_feedback, pattern=r"^START_FEEDBACK_(\d+)$")
+            CallbackQueryHandler(start_feedback, pattern=r"^START_FEEDBACK_(\d+)$"),
+            # Also an entry point: the button must work after a bot restart.
+            CallbackQueryHandler(retry_submit, pattern=f"^{RETRY_CALLBACK}$"),
         ],
         states={
             FEEDBACK_Q1: [
@@ -78,7 +85,10 @@ def get_handler():
                 CallbackQueryHandler(back_to_menu, pattern=f"^FEEDBACK_{END}$"),
             ],
         },
-        fallbacks=[CallbackQueryHandler(back_to_menu, pattern=f"^FEEDBACK_{END}$")],
+        fallbacks=[
+            CallbackQueryHandler(back_to_menu, pattern=f"^FEEDBACK_{END}$"),
+            CallbackQueryHandler(retry_submit, pattern=f"^{RETRY_CALLBACK}$"),
+        ],
     )
     return handler
 
@@ -113,6 +123,16 @@ async def start_feedback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Feedback not available",
             update,
             booking_id=booking_id, reason=message,
+        )
+        return ConversationHandler.END
+
+    # All nine answers were given but not delivered: do not ask them again.
+    saved = redis_service.get_feedback(update)
+    if saved and saved.booking_id == booking_id and saved.public_review:
+        await navigation_service.safe_edit_message_text(
+            callback_query=update.callback_query,
+            text="Вы уже ответили на все вопросы, но отзыв не отправился.",
+            reply_markup=RETRY_MARKUP,
         )
         return ConversationHandler.END
 
@@ -407,53 +427,67 @@ async def handle_text_response(update: Update, context: ContextTypes.DEFAULT_TYP
 
         # Submit the review to the API: it stores the review, mints the
         # personal single-use promo code and notifies the admin chat.
-        result = await submit_review_to_api(update)
-
-        # Thank user and show menu button
-        keyboard = [
-            [InlineKeyboardButton("Главное меню 🏠", callback_data=f"FEEDBACK_{END}")]
-        ]
-        reply_markup = InlineKeyboardMarkup(keyboard)
-
-        if result is not None:
-            promo_code = result.get("rewardPromoCode")
-            valid_until = result.get("validUntil")
-            valid_until_text = "3 месяца"
-            if valid_until:
-                try:
-                    valid_until_text = datetime.strptime(
-                        valid_until, "%Y-%m-%d"
-                    ).strftime("%d.%m.%Y")
-                except ValueError:
-                    valid_until_text = str(valid_until)
-
-            thank_you_message = (
-                "Спасибо за ваш отзыв! 🌟\n"
-                "Ваше мнение очень важно для нас.\n\n"
-                f"🎁 <b>Ваш промокод на 10% скидку:</b> <code>{promo_code}</code>\n\n"
-                f"Промокод действителен до <b>{valid_until_text}</b> и применим "
-                "ко всем тарифам.\n"
-                "Используйте его при следующем бронировании! 🏡"
-            )
-            # Answers are no longer needed once the review is saved.
-            redis_service.clear_feedback(update)
-        else:
-            thank_you_message = (
-                "Не удалось отправить ваш отзыв. Попробуйте позже — "
-                "ваши ответы сохранены."
-            )
-            # On an API error the answers stay in Redis so nothing is lost.
-
-        await update.message.reply_text(
-            thank_you_message,
-            parse_mode="HTML",
-            reply_markup=reply_markup,
-        )
-
-        return f"FEEDBACK_{END}"
+        return await submit_and_reply(update)
 
     # Fallback
     return f"FEEDBACK_{END}"
+
+
+async def submit_and_reply(update: Update):
+    """Submit the saved answers and tell the guest the result.
+
+    The answers are removed only when they are saved or refused for good. After
+    a temporary failure they stay in Redis and the guest gets a retry button.
+    That also ends the conversation: both entry points must accept the next tap.
+    """
+    menu_markup = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Главное меню 🏠", callback_data=f"FEEDBACK_{END}")]]
+    )
+    try:
+        result = await submit_review_to_api(update)
+    except ReviewRejectedError as e:
+        LoggerService.warning(__name__, "Review rejected by API", update, reason=str(e))
+        redis_service.clear_feedback(update)
+        await update.effective_message.reply_text(
+            f"{e}.\n\nЕсли вы уже оставили отзыв, промокод можно найти на сайте "
+            "в разделе «Мои бронирования».",
+            reply_markup=menu_markup,
+        )
+        return f"FEEDBACK_{END}"
+
+    if result is None:
+        await update.effective_message.reply_text(
+            "Не удалось отправить ваш отзыв. Ваши ответы сохранены — "
+            "попробуйте отправить их ещё раз чуть позже.",
+            reply_markup=RETRY_MARKUP,
+        )
+        return ConversationHandler.END
+
+    valid_until = datetime.strptime(result["validUntil"], "%Y-%m-%d")
+    redis_service.clear_feedback(update)
+    await update.effective_message.reply_text(
+        "Спасибо за ваш отзыв! 🌟\n"
+        "Ваше мнение очень важно для нас.\n\n"
+        f"🎁 <b>Ваш промокод на 10% скидку:</b> <code>{result['rewardPromoCode']}</code>\n\n"
+        f"Промокод действителен до <b>{valid_until:%d.%m.%Y}</b> и применим "
+        "ко всем тарифам.\n"
+        "Используйте его при следующем бронировании! 🏡",
+        parse_mode="HTML",
+        reply_markup=menu_markup,
+    )
+    return f"FEEDBACK_{END}"
+
+
+@safe_callback_query()
+async def retry_submit(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Send the saved answers again after a temporary API failure."""
+    await update.callback_query.answer()
+    if redis_service.get_feedback(update) is None:
+        await update.effective_message.reply_text(
+            "Отзыв уже отправлен, или срок хранения ответов истёк."
+        )
+        return ConversationHandler.END
+    return await submit_and_reply(update)
 
 
 async def submit_review_to_api(update: Update) -> dict | None:

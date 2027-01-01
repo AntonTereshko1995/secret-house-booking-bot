@@ -49,7 +49,8 @@ class _Session:
     def __exit__(self, *exc):
         return False
 
-    def get(self, model, id):
+    def get(self, model, id, with_for_update=False):
+        self.locked = with_for_update
         return self.promo
 
     def add(self, obj):
@@ -96,6 +97,8 @@ def test_single_use_code_is_deactivated_on_booking():
 
     assert booking is not None
     assert promo.is_active is False
+    assert promo.used_at is not None
+    assert session.locked is True
     assert session.committed is True
 
 
@@ -108,3 +111,11 @@ def test_already_used_code_is_refused():
         _add_booking(repo, promocode_id=1)
 
     assert session.rolled_back is True
+
+
+def test_deleted_code_is_refused():
+    session = _Session(None)
+    repo = _repo(session)
+
+    with pytest.raises(PromocodeAlreadyUsedError):
+        _add_booking(repo, promocode_id=1)

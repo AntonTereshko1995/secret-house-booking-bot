@@ -49,6 +49,9 @@ class _Session:
     def scalar(self, stmt):
         return self._scalar_results.pop(0)
 
+    def get(self, model, id):
+        return self._scalar_results.pop(0)
+
     def expunge(self, obj):
         self.expunged.append(obj)
 
@@ -86,3 +89,33 @@ def test_personal_code_rejects_foreign_contact():
     assert is_valid is False
     assert message == PERSONAL_ERROR
     assert result is None
+
+
+def test_personal_code_ignores_letter_case_of_username():
+    session = _Session([_Promo(user_id=1), _User(1, "@Ivan_P")])
+
+    is_valid, _message, _promo = _repo(session).validate_promocode(
+        "REV12345678", date(2026, 5, 1), Tariff.DAY, contact="@ivan_p"
+    )
+
+    assert is_valid is True
+
+
+def test_rejection_for_foreign_contact():
+    session = _Session([_Promo(user_id=1), _User(1, "@owner")])
+
+    assert _repo(session).get_promocode_rejection(5, "@stranger") == PERSONAL_ERROR
+
+
+def test_rejection_for_used_code():
+    promo = _Promo(user_id=1)
+    promo.is_active = False
+
+    assert _repo(_Session([promo])).get_promocode_rejection(5, "@owner")
+
+
+def test_no_rejection_for_owner_and_for_public_code():
+    owner_session = _Session([_Promo(user_id=1), _User(1, "@Owner")])
+
+    assert _repo(owner_session).get_promocode_rejection(5, "@owner") is None
+    assert _repo(_Session([_Promo()])).get_promocode_rejection(5, "@anyone") is None

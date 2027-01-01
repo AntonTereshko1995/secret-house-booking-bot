@@ -1,6 +1,6 @@
 import sys
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Sequence
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -61,10 +61,12 @@ class BookingRepository(BaseRepository):
             try:
                 promo = None
                 if promocode_id:
-                    promo = session.get(PromocodeBase, promocode_id)
-                    if promo is None:
-                        raise ValueError("Промокод не найден")
-                    if not promo.is_active:
+                    # Row lock: a parallel booking (bot or API) waits here and
+                    # then sees that the code is already spent.
+                    promo = session.get(
+                        PromocodeBase, promocode_id, with_for_update=True
+                    )
+                    if promo is None or not promo.is_active:
                         raise PromocodeAlreadyUsedError("Промокод уже использован")
 
                 new_booking = BookingBase(
@@ -101,6 +103,7 @@ class BookingRepository(BaseRepository):
                 # two parallel bookings cannot both use the same code.
                 if promo is not None and promo.is_single_use:
                     promo.is_active = False
+                    promo.used_at = datetime.now(timezone.utc)
 
                 session.commit()
 

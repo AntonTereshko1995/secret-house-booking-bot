@@ -304,6 +304,13 @@ async def check_user_contact(update: Update, context: ContextTypes.DEFAULT_TYPE)
             LoggerService.info(
                 __name__, "User name is valid", update, **{"user_name": user_input}
             )
+            if booking.promocode_id:
+                rejection = database_service.get_promocode_rejection(
+                    booking.promocode_id, cleaned_contact
+                )
+                if rejection:
+                    return await drop_promocode(update, context, rejection)
+
             if booking.gift_id:
                 if is_any_additional_payment(update):
                     return await pay(update, context)
@@ -863,6 +870,26 @@ async def handle_promocode_input(update: Update, context: ContextTypes.DEFAULT_T
         )
 
         return PROMOCODE_INPUT
+
+
+async def drop_promocode(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, reason: str
+):
+    """Remove a code the guest cannot use and show the recalculated price.
+
+    Runs before the payment details are shown, so the guest never pays a
+    discounted price for a code that will be refused.
+    """
+    redis_service.update_booking_field(update, "promocode_id", None)
+    redis_service.update_booking_field(update, "promocode_discount", None)
+    LoggerService.warning(__name__, "Promocode dropped", update, reason=reason)
+
+    await update.message.reply_text(
+        f"❌ {reason}.\n\n"
+        "Мы убрали скидку и пересчитали стоимость. "
+        "Проверьте сумму и подтвердите бронирование ещё раз."
+    )
+    return await confirm_pay(update, context)
 
 
 @safe_callback_query()
@@ -2206,18 +2233,15 @@ async def send_approving_to_admin(
             )
         return BOOKING
 
+    promocode_lost = False
     try:
         booking = save_booking_information(update, chat_id, is_cash)
-    except PromocodeAlreadyUsedError as e:
-        if update.message:
-            await update.message.reply_text(
-                text=f"❌ {e}\n\n"
-                "Промокод уже был использован и больше не действует.\n"
-                "Пожалуйста, начните бронирование заново без этого кода или "
-                "введите другой промокод.",
-                parse_mode="HTML",
-            )
-        return BOOKING
+    except PromocodeAlreadyUsedError:
+        # The code was spent while the guest was paying. The guest has already
+        # sent the money, so keep the booking and let the admin check the amount.
+        promocode_lost = True
+        redis_service.update_booking_field(update, "promocode_id", None)
+        booking = save_booking_information(update, chat_id, is_cash)
 
     if not booking and update.message:
         await update.message.reply_text(
@@ -2233,4 +2257,6 @@ async def send_approving_to_admin(
     await admin_handler.accept_booking_payment(
         update, context, booking, chat_id, photo, document, is_cash
     )
+    if promocode_lost:
+        await admin_handler.warn_promocode_lost(context, booking)
     return await confirm_booking(update, context)
