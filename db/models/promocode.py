@@ -34,6 +34,8 @@ class PromocodeBase(Base):
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    # null = public promo; otherwise only this contact may use the code (set in the web admin)
+    assigned_contact: Mapped[str | None] = mapped_column(String, nullable=True)
 
     def __repr__(self) -> str:
         return f"PromocodeBase(id={self.id}, name={self.name}, discount={self.discount_percentage}%)"

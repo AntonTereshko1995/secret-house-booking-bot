@@ -16,11 +16,15 @@ PERSONAL_ERROR = (
     "Этот промокод именной: он действует только для контакта, "
     "с которого оставлен отзыв"
 )
+ASSIGNED_ERROR = (
+    "Этот промокод именной: он действует только для контакта, которому выдан"
+)
 
 
 class _Promo:
-    def __init__(self, user_id=None):
+    def __init__(self, user_id=None, assigned_contact=None):
         self.user_id = user_id
+        self.assigned_contact = assigned_contact
         self.promocode_type = 1  # BOOKING_DATES
         self.date_from = date(2026, 1, 1)
         self.date_to = date(2026, 12, 31)
@@ -119,3 +123,23 @@ def test_no_rejection_for_owner_and_for_public_code():
 
     assert _repo(owner_session).get_promocode_rejection(5, "@owner") is None
     assert _repo(_Session([_Promo()])).get_promocode_rejection(5, "@anyone") is None
+
+
+def test_assigned_code_works_only_for_its_contact():
+    def validate(contact):
+        session = _Session([_Promo(assigned_contact="@ivan_p")])
+        return _repo(session).validate_promocode(
+            "TEST20", date(2026, 5, 1), Tariff.DAY, contact=contact
+        )
+
+    assert validate("@Ivan_P")[0] is True
+    assert validate("@stranger")[:2] == (False, ASSIGNED_ERROR)
+
+
+def test_assigned_code_is_rechecked_when_contact_is_entered():
+    def rejection(contact):
+        session = _Session([_Promo(assigned_contact="+375291234567")])
+        return _repo(session).get_promocode_rejection(5, contact)
+
+    assert rejection("+375291234567") is None
+    assert rejection("@stranger") == ASSIGNED_ERROR
