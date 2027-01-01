@@ -6,7 +6,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 TELEGRAM_CONTACT = "https://t.me/the_secret_house"
 PERIOD_IN_MONTHS = 6
-MAX_PERIOD_FOR_GIFT_IN_MONTHS = 3
+MAX_PERIOD_FOR_GIFT_IN_MONTHS = 6
 PREPAYMENT = 80
 CLEANING_HOURS = 2
 CLEANING_HOURS_BATH_TUB = 3
