@@ -42,6 +42,24 @@ def is_valid_user_contact(user_name: str) -> tuple[bool, str]:
     return is_valid, cleaned_phone
 
 
+def split_telegram_message(text: str, limit: int = 4096) -> list[str]:
+    """Split text into parts Telegram accepts (it counts UTF-16 units)."""
+    parts = []
+    current = ""
+    size = 0
+    for char in text:
+        char_size = 2 if ord(char) > 0xFFFF else 1
+        if size + char_size > limit:
+            parts.append(current)
+            current = ""
+            size = 0
+        current += char
+        size += char_size
+    if current:
+        parts.append(current)
+    return parts
+
+
 def separate_callback_data(data):
     return data.split("_")
 

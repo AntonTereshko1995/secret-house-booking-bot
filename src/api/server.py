@@ -13,6 +13,7 @@ from src.handlers.admin_handler import _create_booking_keyboard
 from src.helpers.string_helper import (
     generate_booking_info_message,
     generate_gift_info_message,
+    split_telegram_message,
 )
 from src.services.database.booking_repository import BookingRepository
 from src.services.database.gift_repository import GiftRepository
@@ -184,6 +185,33 @@ def gift_notify():
         return jsonify({"error": str(e)}), 500
 
     LoggerService.info(__name__, f"gift_notify: sent successfully gift_id={gift_id}")
+    return jsonify({"ok": True})
+
+
+@flask_app.route("/api/notify/admin", methods=["POST"])
+def notify_admin():
+    """Send a plain text message to the admin chat (used for guest reviews)."""
+    data = request.get_json(silent=True) or {}
+    text = data.get("text", "").strip()
+
+    if not text:
+        return jsonify({"error": "Missing text"}), 400
+
+    if not ADMIN_CHAT_ID:
+        LoggerService.error(__name__, "notify_admin: ADMIN_CHAT_ID is not configured")
+        return jsonify({"error": "ADMIN_CHAT_ID is not configured"}), 500
+
+    async def send():
+        async with Bot(TELEGRAM_TOKEN) as bot:
+            for part in split_telegram_message(text):
+                await bot.send_message(chat_id=ADMIN_CHAT_ID, text=part)
+
+    try:
+        _run_async(send())
+    except Exception as e:
+        LoggerService.error(__name__, "notify_admin: send failed", exception=e)
+        return jsonify({"error": str(e)}), 500
+
     return jsonify({"ok": True})
 
 

@@ -7,13 +7,27 @@ from dateutil.relativedelta import relativedelta
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from src.services.database.base import BaseRepository
+from src.services.database.user_repository import normalize_contact
 from src.services.logger_service import LoggerService
+from src.services.review_window import minsk_today
 from db.models.promocode import PromocodeBase
+from db.models.user import UserBase
 from src.models.enum.tariff import Tariff
 from src.models.enum.promocode_type import PromocodeType
 from src.config.config import PERIOD_IN_MONTHS
 from singleton_decorator import singleton
 from sqlalchemy import select
+
+
+PERSONAL_PROMO_MESSAGE = (
+    "Этот промокод именной: он действует только для контакта, "
+    "с которого оставлен отзыв"
+)
+ASSIGNED_PROMO_MESSAGE = (
+    "Этот промокод именной: он действует только для контакта, которому выдан"
+)
+PROMO_USED_MESSAGE = "Промокод уже использован или больше не действует"
+PROMO_CHECK_FAILED_MESSAGE = "Не удалось проверить промокод"
 
 
 @singleton
@@ -113,8 +127,52 @@ class PromocodeRepository(BaseRepository):
             LoggerService.error(__name__, "get_promocode_by_id", e)
             return None
 
+    @staticmethod
+    def _personal_refusal(
+        session, promo: PromocodeBase, contact: Optional[str]
+    ) -> Optional[str]:
+        """Return why the contact may not use the code, or None when it may.
+
+        A public code suits everyone. A personal one suits only the guest who left
+        the review (user_id) or the contact the admin assigned (assigned_contact).
+        """
+        guest = normalize_contact(contact)
+        if promo.user_id is not None:
+            owner = session.scalar(select(UserBase).where(UserBase.id == promo.user_id))
+            if owner is None or normalize_contact(owner.contact) != guest:
+                return PERSONAL_PROMO_MESSAGE
+        if (
+            promo.assigned_contact is not None
+            and normalize_contact(promo.assigned_contact) != guest
+        ):
+            return ASSIGNED_PROMO_MESSAGE
+        return None
+
+    def get_promocode_rejection(
+        self, promocode_id: int, contact: str
+    ) -> Optional[str]:
+        """Re-check an applied code once the guest's contact is known.
+
+        The guest enters the promo code before the contact, so the owner of a
+        personal code can only be checked here. Returns the reason for refusal,
+        or None when the code can still be used.
+        """
+        try:
+            with self.Session() as session:
+                promo = session.get(PromocodeBase, promocode_id)
+                if promo is None or not promo.is_active:
+                    return PROMO_USED_MESSAGE
+                return self._personal_refusal(session, promo, contact)
+        except Exception as e:
+            LoggerService.error(__name__, "get_promocode_rejection", e)
+            return PROMO_CHECK_FAILED_MESSAGE
+
     def validate_promocode(
-        self, name: str, booking_date: date, tariff: Tariff
+        self,
+        name: str,
+        booking_date: date,
+        tariff: Tariff,
+        contact: Optional[str] = None,
     ) -> tuple[bool, str, Optional[PromocodeBase]]:
         """
         Validates promocode against booking parameters.
@@ -133,7 +191,14 @@ class PromocodeRepository(BaseRepository):
                 if not promo:
                     return (False, "❌ Промокод не найден", None)
 
-                today = date.today()
+                # Without a contact the owner is checked later, by
+                # get_promocode_rejection.
+                if contact is not None:
+                    refusal = self._personal_refusal(session, promo, contact)
+                    if refusal:
+                        return (False, refusal, None)
+
+                today = minsk_today()
 
                 # Type 1: BOOKING_DATES - booking must be within promo dates
                 if promo.promocode_type == PromocodeType.BOOKING_DATES.value:

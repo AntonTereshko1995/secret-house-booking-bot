@@ -6,8 +6,24 @@ from src.services.database.base import BaseRepository
 from src.services.logger_service import LoggerService
 from db.models.user import UserBase
 from db.models.booking import BookingBase
+from db.models.promocode import PromocodeBase
 from singleton_decorator import singleton
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
+
+
+def normalize_contact(contact: str | None) -> str:
+    """Comparable form of a contact: Telegram usernames are case-insensitive."""
+    return (contact or "").strip().lower()
+
+
+def _select_by_contact(contact: str | None):
+    """Find a user ignoring letter case; an exact match wins over duplicates."""
+    return (
+        select(UserBase)
+        .where(func.lower(UserBase.contact) == normalize_contact(contact))
+        .order_by((UserBase.contact == contact).desc(), UserBase.id)
+        .limit(1)
+    )
 
 
 @singleton
@@ -32,9 +48,7 @@ class UserRepository(BaseRepository):
         """Get existing user or create new one."""
         with self.Session() as session:
             try:
-                user = session.scalar(
-                    select(UserBase).where(UserBase.contact == contact)
-                )
+                user = session.scalar(_select_by_contact(contact))
                 if user:
                     print(f"User already exists: {user}")
                     return user
@@ -49,9 +63,7 @@ class UserRepository(BaseRepository):
         """Get user by contact (username or phone)."""
         try:
             with self.Session() as session:
-                user = session.scalar(
-                    select(UserBase).where(UserBase.contact == contact)
-                )
+                user = session.scalar(_select_by_contact(contact))
                 return user
         except Exception as e:
             print(f"Error in get_user_by_contact: {e}")
@@ -87,7 +99,7 @@ class UserRepository(BaseRepository):
                 user = session.scalar(select(UserBase).where(UserBase.chat_id == chat_id))
                 if not user:
                     # Try to find user by contact
-                    user = session.scalar(select(UserBase).where(UserBase.contact == contact))
+                    user = session.scalar(_select_by_contact(contact))
                     if user:
                         # Check if this chat_id is already assigned to a different user
                         existing_user_with_chat = session.scalar(
@@ -137,12 +149,7 @@ class UserRepository(BaseRepository):
 
                 # Check if contact is already assigned to another user
                 existing_user = session.scalar(
-                    select(UserBase).where(
-                        and_(
-                            UserBase.contact == contact,
-                            UserBase.id != user.id
-                        )
-                    )
+                    _select_by_contact(contact).where(UserBase.id != user.id)
                 )
                 if existing_user:
                     # Keep existing_user (who owns the bookings), transfer chat_id to it.
@@ -155,11 +162,15 @@ class UserRepository(BaseRepository):
                     # Clear chat_id on the duplicate first to avoid unique constraint violation on autoflush
                     user.chat_id = None
                     existing_user.chat_id = chat_id
-                    existing_user.contact = contact
 
                     # Reassign any bookings that belong to user (the bot-side duplicate) to existing_user
                     session.query(BookingBase).filter(
                         BookingBase.user_id == user.id
+                    ).update({"user_id": existing_user.id})
+                    # Personal review codes move too: their foreign key would
+                    # otherwise block the delete below.
+                    session.query(PromocodeBase).filter(
+                        PromocodeBase.user_id == user.id
                     ).update({"user_id": existing_user.id})
                     session.flush()
 

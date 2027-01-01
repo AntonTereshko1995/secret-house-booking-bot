@@ -10,6 +10,7 @@ from matplotlib.dates import relativedelta
 from db.models.booking import BookingBase
 from src.date_time_picker import calendar_picker, hours_picker
 from src.services.database_service import DatabaseService
+from src.services.database.booking_repository import PromocodeAlreadyUsedError
 from src.config.config import (
     MIN_BOOKING_HOURS,
     PERIOD_IN_MONTHS,
@@ -303,6 +304,13 @@ async def check_user_contact(update: Update, context: ContextTypes.DEFAULT_TYPE)
             LoggerService.info(
                 __name__, "User name is valid", update, **{"user_name": user_input}
             )
+            if booking.promocode_id:
+                rejection = database_service.get_promocode_rejection(
+                    booking.promocode_id, cleaned_contact
+                )
+                if rejection:
+                    return await drop_promocode(update, context, rejection)
+
             if booking.gift_id:
                 if is_any_additional_payment(update):
                     return await pay(update, context)
@@ -493,17 +501,12 @@ async def enter_start_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ) = await calendar_picker.process_calendar_selection(update, context)
     if selected:
         booking = redis_service.get_booking(update)
-        if not tariff_helper.is_booking_available(booking.tariff, selected_date):
+        error_message = tariff_helper.get_start_date_rejection(
+            booking.tariff, selected_date
+        )
+        if error_message:
             LoggerService.warning(
                 __name__, f"start date is incorrect for {booking.tariff}", update
-            )
-            error_message = (
-                "❌ <b>Ошибка!</b>\n\n"
-                "⏳ <b>Тариф 'Рабочий' доступен только с понедельника по четверг.</b>\n"
-                "🔄 Пожалуйста, выберите новую дату начала бронирования."
-            )
-            LoggerService.warning(
-                __name__, "there are bookings between the selected dates", update
             )
             return await start_date_message(
                 update, context, error_message=error_message
@@ -532,6 +535,9 @@ async def enter_start_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
             target_month=start_period.month,
             target_year=start_period.year,
         )
+        booking = redis_service.get_booking(update)
+        tariff = booking.tariff if booking else None
+        available_days = tariff_helper.filter_start_days(tariff, available_days)
 
         # Update special dates info for the new month
         special_dates_info = get_special_dates_info(
@@ -541,6 +547,7 @@ async def enter_start_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "📅 <b>Выберите дату начала бронирования.</b>\n"
             "Укажите день, когда хотите заселиться в дом."
         )
+        message += tariff_helper.get_start_date_hint(tariff)
         if special_dates_info:
             message += f"\n\n{special_dates_info}"
 
@@ -802,7 +809,8 @@ async def handle_promocode_input(update: Update, context: ContextTypes.DEFAULT_T
 
     # Validate against booking start_date and tariff
     is_valid, message_text, promo = database_service.validate_promocode(
-        promo_code, booking.start_booking_date.date(), booking.tariff
+        promo_code, booking.start_booking_date.date(), booking.tariff,
+        contact=booking.user_contact,
     )
 
     if is_valid:
@@ -861,6 +869,26 @@ async def handle_promocode_input(update: Update, context: ContextTypes.DEFAULT_T
         )
 
         return PROMOCODE_INPUT
+
+
+async def drop_promocode(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, reason: str
+):
+    """Remove a code the guest cannot use and show the recalculated price.
+
+    Runs before the payment details are shown, so the guest never pays a
+    discounted price for a code that will be refused.
+    """
+    redis_service.update_booking_field(update, "promocode_id", None)
+    redis_service.update_booking_field(update, "promocode_discount", None)
+    LoggerService.warning(__name__, "Promocode dropped", update, reason=reason)
+
+    await update.message.reply_text(
+        f"❌ {reason}.\n\n"
+        "Мы убрали скидку и пересчитали стоимость. "
+        "Проверьте сумму и подтвердите бронирование ещё раз."
+    )
+    return await confirm_pay(update, context)
 
 
 @safe_callback_query()
@@ -1377,6 +1405,8 @@ async def start_date_message(
         target_month=reference_date.month,
         target_year=reference_date.year,
     )
+    tariff = booking.tariff if booking else None
+    available_days = tariff_helper.filter_start_days(tariff, available_days)
 
     special_dates_info = get_special_dates_info(
         reference_date.month, reference_date.year
@@ -1391,6 +1421,7 @@ async def start_date_message(
             "📅 <b>Выберите дату начала бронирования.</b>\n"
             "Укажите день, когда хотите заселиться в дом."
         )
+        message += tariff_helper.get_start_date_hint(tariff)
         if special_dates_info:
             message += f"\n\n{special_dates_info}"
 
@@ -2204,7 +2235,16 @@ async def send_approving_to_admin(
             )
         return BOOKING
 
-    booking = save_booking_information(update, chat_id, is_cash)
+    promocode_lost = False
+    try:
+        booking = save_booking_information(update, chat_id, is_cash)
+    except PromocodeAlreadyUsedError:
+        # The code was spent while the guest was paying. The guest has already
+        # sent the money, so keep the booking and let the admin check the amount.
+        promocode_lost = True
+        redis_service.update_booking_field(update, "promocode_id", None)
+        booking = save_booking_information(update, chat_id, is_cash)
+
     if not booking and update.message:
         await update.message.reply_text(
             text="❌ <b>Ошибка!</b>\n\n"
@@ -2219,4 +2259,6 @@ async def send_approving_to_admin(
     await admin_handler.accept_booking_payment(
         update, context, booking, chat_id, photo, document, is_cash
     )
+    if promocode_lost:
+        await admin_handler.warn_promocode_lost(context, booking)
     return await confirm_booking(update, context)
