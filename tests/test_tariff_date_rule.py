@@ -1,4 +1,4 @@
-"""Guests may book '12 часов' for Friday/Saturday only on the day of arrival."""
+"""Tariff date rules: '12 часов' on Fri/Sat on the day only, work tariffs Mon–Thu."""
 import asyncio
 import os
 import sys
@@ -75,6 +75,18 @@ def test_calendar_hides_blocked_days():
         assert tariff_helper.filter_start_days(None, days) == days
 
 
+@pytest.mark.parametrize("tariff", [Tariff.WORKER, Tariff.INCOGNITA_WORKER])
+def test_work_tariffs_start_from_monday_to_thursday_only(tariff, rule_switch):
+    rule_switch.return_value = False  # the switch is for the 12-hour rule only
+    week = [date(2027, 1, d) for d in range(8, 15)]  # Friday..Thursday
+    assert tariff_helper.filter_start_days(tariff, week) == week[3:]
+    for day in week[:3]:
+        assert "Рабочий" in tariff_helper.get_start_date_rejection(tariff, day)
+    for day in week[3:]:
+        assert tariff_helper.get_start_date_rejection(tariff, day) is None
+    assert "с понедельника по четверг" in tariff_helper.get_start_date_hint(tariff)
+
+
 def test_switched_off_rule_blocks_nothing(rule_switch):
     rule_switch.return_value = False
     with patch.object(tariff_helper, "minsk_today", return_value=THU):
@@ -109,7 +121,7 @@ def test_admin_check_ignores_the_rule():
     assert tariff_helper.is_booking_available(Tariff.HOURS_12, SAT)
 
 
-def _pick_saturday(handler, today):
+def _pick_saturday(handler, today, tariff=Tariff.HOURS_12):
     update = MagicMock()
     update.callback_query.answer = AsyncMock()
     picked = (True, datetime(2027, 1, 9), False, False, False)
@@ -126,8 +138,8 @@ def _pick_saturday(handler, today):
         patch.object(handler, "start_time_message", AsyncMock()) as proceed,
         patch.object(tariff_helper, "minsk_today", return_value=today),
     ):
-        redis.get_booking.return_value = MagicMock(tariff=Tariff.HOURS_12)
-        database.get_booking_by_id.return_value = MagicMock(tariff=Tariff.HOURS_12)
+        redis.get_booking.return_value = MagicMock(tariff=tariff)
+        database.get_booking_by_id.return_value = MagicMock(tariff=tariff)
         asyncio.run(handler.enter_start_date(update, MagicMock()))
     return again, proceed
 
@@ -144,3 +156,11 @@ def test_saturday_on_the_day_is_accepted(handler):
     again, proceed = _pick_saturday(handler, SAT)
     again.assert_not_called()
     proceed.assert_awaited_once()
+
+
+@pytest.mark.parametrize("handler", [booking_handler, change_booking_date_handler])
+@pytest.mark.parametrize("tariff", [Tariff.WORKER, Tariff.INCOGNITA_WORKER])
+def test_work_tariff_on_saturday_is_refused(handler, tariff):
+    again, proceed = _pick_saturday(handler, SAT, tariff)
+    proceed.assert_not_called()
+    assert "Рабочий" in again.call_args.kwargs["error_message"]

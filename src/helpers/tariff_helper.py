@@ -64,6 +64,19 @@ def is_booking_available(tariff: Tariff, start_date: date) -> bool:
     return True
 
 
+# Guests may start these tariffs from Monday to Thursday only.
+# Mirrors services/booking_rules.py in secret-house-api.
+WORK_TARIFFS = (Tariff.WORKER, Tariff.INCOGNITA_WORKER)
+WORK_WEEKDAYS = (0, 1, 2, 3)  # date.weekday(): 0 = Monday … 3 = Thursday
+
+WORK_WEEKDAYS_REASON = "Рабочий тариф доступен только с понедельника по четверг."
+
+
+def is_work_tariff_day_blocked(tariff: Tariff, start_date: date) -> bool:
+    """Return True if a guest may not start a work tariff on this day of the week."""
+    return tariff in WORK_TARIFFS and start_date.weekday() not in WORK_WEEKDAYS
+
+
 # Guests may book these tariffs for Friday/Saturday only on the day of arrival.
 # Mirrors services/booking_rules.py in secret-house-api. The admin can switch it off.
 ADVANCE_BLOCKED_TARIFFS = (Tariff.HOURS_12,)
@@ -91,8 +104,8 @@ def is_advance_booking_blocked(
 
 def get_start_date_rejection(tariff: Tariff, start_date: date) -> Optional[str]:
     """Return why a guest may not check in on this day, or None if they may."""
-    if not is_booking_available(tariff, start_date):
-        reason = "Тариф 'Рабочий' доступен только с понедельника по четверг."
+    if is_work_tariff_day_blocked(tariff, start_date):
+        reason = WORK_WEEKDAYS_REASON
     elif is_advance_booking_blocked(tariff, start_date):
         reason = ADVANCE_BLOCKED_REASON
     else:
@@ -106,11 +119,18 @@ def get_start_date_rejection(tariff: Tariff, start_date: date) -> Optional[str]:
 
 def filter_start_days(tariff: Tariff, days: list[date]) -> list[date]:
     """Drop the days a guest may not pick yet, so the calendar shows them as ⛔."""
-    return [day for day in days if not is_advance_booking_blocked(tariff, day)]
+    return [
+        day
+        for day in days
+        if not is_work_tariff_day_blocked(tariff, day)
+        and not is_advance_booking_blocked(tariff, day)
+    ]
 
 
 def get_start_date_hint(tariff: Tariff) -> str:
     """Return a note for the check-in calendar, or an empty string."""
+    if tariff in WORK_TARIFFS:
+        return f"\n\nℹ️ {WORK_WEEKDAYS_REASON}"
     if (
         tariff in ADVANCE_BLOCKED_TARIFFS
         and PricingApiService().is_weekend_12h_rule_active()
