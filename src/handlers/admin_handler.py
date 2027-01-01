@@ -1184,6 +1184,13 @@ async def approve_gift(
     update: Update, context: ContextTypes.DEFAULT_TYPE, chat_id: int, gift_id: int
 ):
     gift = database_service.update_gift(gift_id, is_paymented=True)
+    if not gift:
+        # Unpaid certificates can be deleted in the site's admin panel
+        await update.callback_query.message.reply_text(
+            f"⚠️ Не удалось подтвердить: сертификат №{gift_id} не найден. "
+            "Проверьте его в админке сайта."
+        )
+        return END
 
     # Only notify the user if there's a real Telegram chat_id (not a web purchase)
     if chat_id:
@@ -1226,7 +1233,12 @@ async def cancel_gift(
         except Exception:
             pass
 
-    text = f"Отмена ❌\n\n{string_helper.generate_gift_info_message(gift)}"
+    details = (
+        string_helper.generate_gift_info_message(gift)
+        if gift
+        else f"Сертификат №{gift_id} не найден в базе."
+    )
+    text = f"Отмена ❌\n\n{details}"
     message = update.callback_query.message
     if message.caption:
         await message.edit_caption(text)
