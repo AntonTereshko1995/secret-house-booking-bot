@@ -501,17 +501,12 @@ async def enter_start_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ) = await calendar_picker.process_calendar_selection(update, context)
     if selected:
         booking = redis_service.get_booking(update)
-        if not tariff_helper.is_booking_available(booking.tariff, selected_date):
+        error_message = tariff_helper.get_start_date_rejection(
+            booking.tariff, selected_date
+        )
+        if error_message:
             LoggerService.warning(
                 __name__, f"start date is incorrect for {booking.tariff}", update
-            )
-            error_message = (
-                "❌ <b>Ошибка!</b>\n\n"
-                "⏳ <b>Тариф 'Рабочий' доступен только с понедельника по четверг.</b>\n"
-                "🔄 Пожалуйста, выберите новую дату начала бронирования."
-            )
-            LoggerService.warning(
-                __name__, "there are bookings between the selected dates", update
             )
             return await start_date_message(
                 update, context, error_message=error_message
@@ -540,6 +535,9 @@ async def enter_start_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
             target_month=start_period.month,
             target_year=start_period.year,
         )
+        booking = redis_service.get_booking(update)
+        tariff = booking.tariff if booking else None
+        available_days = tariff_helper.filter_start_days(tariff, available_days)
 
         # Update special dates info for the new month
         special_dates_info = get_special_dates_info(
@@ -549,6 +547,7 @@ async def enter_start_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "📅 <b>Выберите дату начала бронирования.</b>\n"
             "Укажите день, когда хотите заселиться в дом."
         )
+        message += tariff_helper.get_start_date_hint(tariff)
         if special_dates_info:
             message += f"\n\n{special_dates_info}"
 
@@ -1406,6 +1405,8 @@ async def start_date_message(
         target_month=reference_date.month,
         target_year=reference_date.year,
     )
+    tariff = booking.tariff if booking else None
+    available_days = tariff_helper.filter_start_days(tariff, available_days)
 
     special_dates_info = get_special_dates_info(
         reference_date.month, reference_date.year
@@ -1420,6 +1421,7 @@ async def start_date_message(
             "📅 <b>Выберите дату начала бронирования.</b>\n"
             "Укажите день, когда хотите заселиться в дом."
         )
+        message += tariff_helper.get_start_date_hint(tariff)
         if special_dates_info:
             message += f"\n\n{special_dates_info}"
 
