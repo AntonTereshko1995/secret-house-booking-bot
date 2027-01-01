@@ -1,5 +1,6 @@
 import sys
 import os
+import time
 from typing import List, Optional
 from singleton_decorator import singleton
 
@@ -146,6 +147,10 @@ DEFAULT_RENTAL_PRICES: list[dict] = [
 ]
 
 
+# How soon the bot notices that the admin switched the weekend 12h rule
+RULE_TTL_SECONDS = 60
+
+
 @singleton
 class PricingApiService:
     """Fetch tariff prices from the backend REST API.
@@ -158,6 +163,8 @@ class PricingApiService:
 
     def __init__(self) -> None:
         self._is_sauna_bath_tub_combo_active: bool = False
+        self._is_rule_active: bool = True
+        self._rule_expires_at: float = 0.0
 
     @property
     def is_sauna_bath_tub_combo_active(self) -> bool:
@@ -169,6 +176,23 @@ class PricingApiService:
         if not self._cached_rates:
             self._cached_rates = self._fetch_from_api()
         return self._cached_rates
+
+    def is_weekend_12h_rule_active(self) -> bool:
+        """Whether '12 часов' is bookable for Fri/Sat only on the day of arrival.
+
+        Prices are cached until a guest opens the price list, but the admin expects
+        this switch to work at once, so it has its own short cache. If the API
+        is down, the last known value stays in force.
+        """
+        if time.monotonic() >= self._rule_expires_at:
+            self._rule_expires_at = time.monotonic() + RULE_TTL_SECONDS
+            try:
+                response = requests.get(f"{BACKEND_API_URL}/api/pricing", timeout=5)
+                response.raise_for_status()
+                self._is_rule_active = response.json().get("isWeekend12hRuleActive", True)
+            except Exception as e:
+                LoggerService.error(__name__, "Failed to fetch the weekend 12h rule", e)
+        return self._is_rule_active
 
     def refresh(self) -> None:
         self._cached_rates = []

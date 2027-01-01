@@ -3,6 +3,7 @@ import os
 from src.services.navigation_service import NavigationService
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from src.services.logger_service import LoggerService
+from src.services.api_service import PricingApiService
 from src.services.calculation_rate_service import CalculationRateService
 from src.models.enum.tariff import Tariff
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -37,6 +38,12 @@ async def send_prices(update: Update, context: CallbackContext):
     incognita_day_tariff = calculation_service.get_by_tariff(Tariff.INCOGNITA_DAY)
     incognita_hours_tariff = calculation_service.get_by_tariff(Tariff.INCOGNITA_HOURS)
     incognita_worker_tariff = calculation_service.get_by_tariff(Tariff.INCOGNITA_WORKER)
+
+    weekend_rule_line = (
+        "🔹 Пятница и суббота — <b>только в день заезда</b>\n"
+        if PricingApiService().is_weekend_12h_rule_active()
+        else ""
+    )
 
     tariffs = (
         f"🔥 <b>ТАРИФ 'ИНКОГНИТО'</b>\n"
@@ -95,6 +102,7 @@ async def send_prices(update: Update, context: CallbackContext):
         "<b>Условия:</b>\n"
         "🔹 Включает <b>одну спальню на выбор</b>\n"
         f"🔹 Максимальное количество гостей — <b>{hours_12_tariff.max_people} человека</b>\n"
+        f"{weekend_rule_line}"
         "🔹 Свободный <b>выбор времени заезда</b>\n\n\n"
         f"💼 <b>ТАРИФ 'РАБОЧИЙ' (с понедельника по четверг)</b>\n"
         f"✔ <b>Одна спальня</b> — {worker_tariff.price} BYN\n"
