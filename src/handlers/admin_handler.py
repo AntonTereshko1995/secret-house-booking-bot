@@ -736,6 +736,24 @@ async def accept_booking_payment(
         )
 
 
+async def warn_promocode_lost(context: ContextTypes.DEFAULT_TYPE, booking: BookingBase):
+    """Tell the admin that the price includes a discount no promocode covers."""
+    try:
+        await context.bot.send_message(
+            chat_id=ADMIN_CHAT_ID,
+            text=(
+                f"⚠️ Бронирование #{booking.id}: промокод использовали в другом "
+                "бронировании, пока гость оплачивал это.\n"
+                f"Стоимость {booking.price} руб. посчитана со скидкой. "
+                "Проверьте сумму перед подтверждением."
+            ),
+        )
+    except Exception as e:
+        LoggerService.error(
+            __name__, "Failed to warn about lost promocode", exception=e, booking_id=booking.id
+        )
+
+
 async def edit_accept_booking_payment(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
